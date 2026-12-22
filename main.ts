@@ -11,7 +11,7 @@
 // MAKEFUN_BOT_DIR and MAKEFUN_OUTPUT_DIR stand in for /bot and /output
 // outside the grader's container.
 
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 
 const botDir = process.env.MAKEFUN_BOT_DIR ?? '/bot';
@@ -64,5 +64,11 @@ for (const address of posts) {
 }
 
 mkdirSync(outputDir, { recursive: true });
-writeFileSync(join(outputDir, 'POSTS.json'), JSON.stringify({ posts }, null, 2) + '\n', 'utf8');
-console.log(`boost entry: wrote ${posts.length} post address(es)`);
+const target = join(outputDir, 'POSTS.json');
+const staging = join(outputDir, '.POSTS.json.tmp');
+writeFileSync(staging, JSON.stringify({ posts }, null, 2) + '\n', 'utf8');
+renameSync(staging, target);
+for (const address of posts) {
+  console.log(`boost entry: - ${address}`);
+}
+console.log(`boost entry: wrote ${posts.length} post address(es) to ${target}`);
