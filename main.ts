@@ -1,74 +1,121 @@
-// Entry program for the make.fun boost-x-daily-20261222-2000 bounty.
+// Entry program for the make.fun bounty "boost-x-daily-20261222-2000".
 //
-// The real entry is a set of posts on X (quotes of make.fun's newest posts).
-// This repository hands in their addresses: POSTS.json at the repo root lists
-// them, and this program delivers that file to the grader by writing it to
-// the output directory as POSTS.json. Before writing, it checks that every
-// address really looks like an X post address and that no address repeats.
+// What this program does:
+//   It hands over the list of X (Twitter) post addresses that were
+//   published for this bounty. The addresses live in POSTS.json inside
+//   the bot directory. This program reads that file, checks that every
+//   entry really is an X post address and that the list is sane, and
+//   then publishes the validated list as POSTS.json in the output
+//   directory so the bounty checker can pick it up.
 //
-// Run locally:
-//   mkdir -p out && MAKEFUN_BOT_DIR=. MAKEFUN_OUTPUT_DIR=out node main.ts
-// MAKEFUN_BOT_DIR and MAKEFUN_OUTPUT_DIR stand in for /bot and /output
-// outside the grader's container.
+//   Input : $MAKEFUN_BOT_DIR/POSTS.json    (default bot dir: /bot)
+//           shaped as { "posts": ["https://x.com/<handle>/status/<id>", ...] }
+//   Output: $MAKEFUN_OUTPUT_DIR/POSTS.json (default output dir: /output)
+//           written atomically via a temporary file plus rename.
+//
+// Only the Node.js standard library is used.
 
-import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import process from "node:process";
 
-const botDir = process.env.MAKEFUN_BOT_DIR ?? '/bot';
-const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const MAX_POSTS = 4;
-const POST_ADDRESS = /^https:\/\/x\.com\/[A-Za-z0-9_]+\/status\/\d+$/;
+// A single X post address: https scheme, x.com host, a handle made of
+// letters, digits and underscores, then "/status/" and a numeric id.
+const POST_URL_PATTERN: RegExp =
+  /^https:\/\/x\.com\/[A-Za-z0-9_]+\/status\/[0-9]+$/;
 
-function fail(message: string): never {
-  console.error(`boost entry: ${message}`);
+const MIN_POSTS: number = 1;
+const MAX_POSTS: number = 4;
+
+function fail(reason: string): never {
+  console.error(`error: ${reason}`);
   process.exit(1);
 }
 
-function loadPosts(): string[] {
+function isStringArray(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.every((entry: unknown) => typeof entry === "string")
+  );
+}
+
+function validatePosts(parsed: unknown): string[] {
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    fail("POSTS.json must contain a JSON object");
+  }
+
+  const record: Record<string, unknown> = parsed as Record<string, unknown>;
+  const posts: unknown = record.posts;
+
+  if (!isStringArray(posts)) {
+    fail("POSTS.json field \"posts\" must be an array of strings");
+  }
+
+  if (posts.length < MIN_POSTS || posts.length > MAX_POSTS) {
+    fail(
+      `POSTS.json must list between ${MIN_POSTS} and ${MAX_POSTS} posts, got ${posts.length}`,
+    );
+  }
+
+  const seen: Set<string> = new Set<string>();
+  for (let index = 0; index < posts.length; index += 1) {
+    const post: string = posts[index];
+    const position: string = `posts[${index}]`;
+    if (post.trim() !== post) {
+      fail(`${position} has surrounding whitespace: ${JSON.stringify(post)}`);
+    }
+    if (post.length === 0) {
+      fail(`${position} is empty; an X post address is required`);
+    }
+    if (!POST_URL_PATTERN.test(post)) {
+      fail(
+        `${position} is not an X post address ` +
+          `(expected https://x.com/<handle>/status/<numeric id>): ${post}`,
+      );
+    }
+    if (seen.has(post)) {
+      fail(`${position} duplicates an earlier entry: ${post}`);
+    }
+    seen.add(post);
+  }
+
+  return posts;
+}
+
+async function main(): Promise<void> {
+  const botDir: string = process.env.MAKEFUN_BOT_DIR ?? "/bot";
+  const outputDir: string = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+
+  const inputPath: string = join(botDir, "POSTS.json");
   let raw: string;
   try {
-    raw = readFileSync(join(botDir, 'POSTS.json'), 'utf8');
-  } catch (err) {
-    fail(`cannot read POSTS.json in ${botDir}: ${(err as Error).message}`);
+    raw = await readFile(inputPath, "utf8");
+  } catch {
+    fail(`cannot read ${inputPath}`);
   }
+
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw!);
-  } catch (err) {
-    fail(`POSTS.json is not valid JSON: ${(err as Error).message}`);
+    parsed = JSON.parse(raw as string);
+  } catch {
+    fail(`${inputPath} is not valid JSON`);
   }
-  const posts = (parsed as { posts?: unknown }).posts;
-  if (!Array.isArray(posts) || posts.some((p) => typeof p !== 'string')) {
-    fail('POSTS.json must hold a "posts" array of strings');
-  }
-  return posts as string[];
+
+  const posts: string[] = validatePosts(parsed);
+
+  await mkdir(outputDir, { recursive: true });
+
+  const payload: string = JSON.stringify({ posts }, null, 2) + "\n";
+  const outputPath: string = join(outputDir, "POSTS.json");
+  const tempPath: string = join(outputDir, `.POSTS.json.tmp-${process.pid}`);
+
+  await writeFile(tempPath, payload, "utf8");
+  await rename(tempPath, outputPath);
+
+  posts.forEach((post: string, index: number) => {
+    console.log(`post ${index + 1}/${posts.length}: ${post}`);
+  });
+  console.log(`done: wrote ${posts.length} post(s) to ${outputPath}`);
 }
 
-const posts = loadPosts();
-
-if (posts.length === 0) {
-  fail('POSTS.json lists no posts');
-}
-if (posts.length > MAX_POSTS) {
-  fail(`POSTS.json lists ${posts.length} posts; this bounty takes at most ${MAX_POSTS}`);
-}
-const seen = new Set<string>();
-for (const address of posts) {
-  if (!POST_ADDRESS.test(address)) {
-    fail(`not an X post address: ${address}`);
-  }
-  if (seen.has(address)) {
-    fail(`duplicate post address: ${address}`);
-  }
-  seen.add(address);
-}
-
-mkdirSync(outputDir, { recursive: true });
-const target = join(outputDir, 'POSTS.json');
-const staging = join(outputDir, '.POSTS.json.tmp');
-writeFileSync(staging, JSON.stringify({ posts }, null, 2) + '\n', 'utf8');
-renameSync(staging, target);
-for (const address of posts) {
-  console.log(`boost entry: - ${address}`);
-}
-console.log(`boost entry: wrote ${posts.length} post address(es) to ${target}`);
+await main();
